@@ -1,0 +1,240 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Interval Tree 3D</title>
+<style>
+:root{--ink:#e4eef2;--mute:#8aa3ad;--panel:rgba(14,26,31,.88);--line:#2c444e;--accent:#6aa5ff;--hit:#f2b632}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:#0a1318;color:var(--ink);font:14px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;overflow:hidden}
+canvas{display:block;width:100%;height:100%;touch-action:none;cursor:grab}
+canvas:active{cursor:grabbing}
+#panel{position:fixed;top:14px;left:14px;width:276px;max-height:calc(100% - 28px);overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:16px;display:grid;gap:14px;backdrop-filter:blur(6px)}
+h1{margin:0;font:600 22px/1.2 ui-serif,Georgia,serif}
+.sub{margin:4px 0 0;color:var(--mute);font-size:12.5px}
+fieldset{border:0;margin:0;padding:0;display:grid;gap:7px}
+legend{font-weight:600;padding:0;margin-bottom:5px}
+.row{display:flex;gap:7px}
+label{flex:1;display:grid;gap:2px;font-size:12px;color:var(--mute)}
+input[type=number]{width:100%;font:inherit;padding:6px 8px;border:1px solid var(--line);border-radius:6px;background:#0e1a1f;color:var(--ink)}
+button{font:inherit;padding:7px 10px;border-radius:6px;border:1px solid var(--accent);background:var(--accent);color:#06111f;font-weight:600;cursor:pointer}
+button.g{background:transparent;color:var(--accent)}
+button:hover{filter:brightness(1.12)}
+:focus-visible{outline:2px solid var(--hit);outline-offset:2px}
+.chk{display:flex;align-items:center;gap:8px;font-size:13px;color:var(--mute)}
+#status{font-size:13px;color:var(--mute);min-height:3.4em}
+#status b{color:var(--ink)}
+#hint{position:fixed;right:14px;bottom:12px;color:var(--mute);font-size:12px;text-align:right}
+@media (max-width:620px){#panel{width:calc(100% - 28px);max-height:46%}}
+</style>
+</head>
+<body>
+<canvas id="c" aria-label="3D interval tree"></canvas>
+<div id="panel">
+  <div><h1>Interval tree 3D</h1><p class="sub">Spheres are tree nodes (balanced by low end, storing max). The bars on the floor are the same intervals on a number line.</p></div>
+  <form id="addForm"><fieldset><legend>Add interval</legend>
+    <div class="row"><label>Low<input id="lo" type="number" value="8" required></label><label>High<input id="hi" type="number" value="16" required></label></div>
+    <button type="submit">Insert</button></fieldset></form>
+  <form id="qForm"><fieldset><legend>Find overlaps</legend>
+    <div class="row"><label>Query low<input id="qlo" type="number" value="18" required></label><label>Query high<input id="qhi" type="number" value="22" required></label></div>
+    <button type="submit">Search</button></fieldset></form>
+  <div class="row"><button class="g" id="rand" type="button">Add random</button><button class="g" id="clear" type="button">Clear</button></div>
+  <label class="chk"><input id="spin" type="checkbox" checked> Auto-rotate</label>
+  <div id="status" role="status" aria-live="polite">Click a sphere to delete it.</div>
+</div>
+<div id="hint">Drag to orbit · scroll to zoom</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+(function(){
+  const $ = id => document.getElementById(id);
+  const fmt = v => Number.isInteger(v) ? v : +v.toFixed(2);
+
+  /* ---------- AVL interval tree ---------- */
+  let root = null, nextId = 1;
+  const H = n => n ? n.h : 0, M = n => n ? n.max : -Infinity;
+  const upd = n => { n.h = 1 + Math.max(H(n.l), H(n.r)); n.max = Math.max(n.hi, M(n.l), M(n.r)); return n; };
+  const rotR = y => { const x = y.l; y.l = x.r; x.r = y; upd(y); return upd(x); };
+  const rotL = x => { const y = x.r; x.r = y.l; y.l = x; upd(x); return upd(y); };
+  function bal(n){ upd(n); const b = H(n.l) - H(n.r);
+    if (b > 1){ if (H(n.l.l) < H(n.l.r)) n.l = rotL(n.l); return rotR(n); }
+    if (b < -1){ if (H(n.r.r) < H(n.r.l)) n.r = rotR(n.r); return rotL(n); }
+    return n; }
+  const less = (a, b) => a.lo !== b.lo ? a.lo < b.lo : (a.hi !== b.hi ? a.hi < b.hi : a.id < b.id);
+  const ins = (n, x) => { if (!n) return upd(x); if (less(x, n)) n.l = ins(n.l, x); else n.r = ins(n.r, x); return bal(n); };
+  function rem(n, id, key){
+    if (!n) return null;
+    if (n.id === id){ if (!n.l) return n.r; if (!n.r) return n.l;
+      let s = n.r; while (s.l) s = s.l;
+      n.r = rem(n.r, s.id, s); s.l = n.l; s.r = n.r; return bal(s); }
+    if (less(key, n)) n.l = rem(n.l, id, key); else n.r = rem(n.r, id, key);
+    return bal(n);
+  }
+  const ov = (n, a, b) => n.lo <= b && a <= n.hi;
+  const count = n => n ? 1 + count(n.l) + count(n.r) : 0;
+
+  /* ---------- three.js scene ---------- */
+  const canvas = $('c');
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+  renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x0a1318);
+  scene.fog = new THREE.Fog(0x0a1318, 30, 80);
+  const camera = new THREE.PerspectiveCamera(48, 1, .1, 200);
+  scene.add(new THREE.AmbientLight(0xffffff, .55));
+  const sun = new THREE.DirectionalLight(0xffffff, .9); sun.position.set(6, 14, 10); scene.add(sun);
+
+  const COL = { base: new THREE.Color(0x2f5d8f), visit: new THREE.Color(0x5b9bff), hit: new THREE.Color(0xf2a900), dim: new THREE.Color(0x1a2a36) };
+  const barBase = new THREE.Color(0x6f8794), barHit = new THREE.Color(0xf2a900);
+  const sphereGeo = new THREE.SphereGeometry(.7, 28, 20), barGeo = new THREE.BoxGeometry(1, .22, .3);
+
+  const vis = new Map();        // id -> visual record
+  let edges = [], range = [0, 1], floorY = -6, qState = null, timers = [], tgtDist = 18;
+  const lineGeo = new THREE.BufferGeometry();
+  lineGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(3 * 2 * 400), 3));
+  scene.add(new THREE.LineSegments(lineGeo, new THREE.LineBasicMaterial({ color: 0x4d6b78 })));
+  const axis = new THREE.Mesh(new THREE.BoxGeometry(22, .03, .03), new THREE.MeshBasicMaterial({ color: 0x4d6b78 }));
+  scene.add(axis);
+  const slab = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial({ color: 0x5b9bff, transparent: true, opacity: .16, depthWrite: false }));
+  slab.visible = false; scene.add(slab);
+
+  function labelTex(n, v){
+    if (!v.cv){ v.cv = document.createElement('canvas'); v.cv.width = 256; v.cv.height = 128; v.tex = new THREE.CanvasTexture(v.cv); }
+    const g = v.cv.getContext('2d'); g.clearRect(0, 0, 256, 128);
+    g.textAlign = 'center'; g.font = 'bold 46px ui-monospace,Menlo,monospace'; g.lineWidth = 8; g.strokeStyle = '#0a1318'; g.fillStyle = '#fff';
+    const t1 = `[${fmt(n.lo)}, ${fmt(n.hi)}]`; g.strokeText(t1, 128, 54); g.fillText(t1, 128, 54);
+    g.font = '34px ui-monospace,Menlo,monospace'; g.fillStyle = '#9fc0cc';
+    const t2 = `max ${fmt(n.max)}`; g.strokeText(t2, 128, 100); g.fillText(t2, 128, 100);
+    v.tex.needsUpdate = true;
+  }
+
+  function sync(){
+    const list = []; edges = [];
+    (function go(n, d){ if (!n) return; go(n.l, d + 1); list.push({ n, d }); go(n.r, d + 1); })(root, 0);
+    const N = list.length, ids = new Set(list.map(o => o.n.id));
+    vis.forEach((v, id) => { if (!ids.has(id)){ scene.remove(v.mesh, v.spr, v.bar); v.mesh.material.dispose(); v.spr.material.dispose(); v.tex.dispose(); v.bar.material.dispose(); vis.delete(id); } });
+    // number-line range
+    let lo = Infinity, hi = -Infinity;
+    list.forEach(o => { lo = Math.min(lo, o.n.lo); hi = Math.max(hi, o.n.hi); });
+    if (qState){ lo = Math.min(lo, qState.a); hi = Math.max(hi, qState.b); }
+    if (!N){ lo = 0; hi = 1; } if (lo === hi) hi = lo + 1;
+    range = [lo, hi];
+    const X = v => (v - lo) / (hi - lo) * 20 - 10;
+    const treeH = N ? H(root) : 1;
+    floorY = -(treeH - 1) * 2.3 - 3.2;
+    list.forEach((o, i) => {
+      const n = o.n; let v = vis.get(n.id);
+      const tx = (i - (N - 1) / 2) * 2.1, ty = -o.d * 2.3, tz = -o.d * .9;
+      if (!v){
+        const mesh = new THREE.Mesh(sphereGeo, new THREE.MeshStandardMaterial({ color: COL.base.clone(), roughness: .35, metalness: .15 }));
+        mesh.position.set(tx, ty + 5, tz); mesh.scale.setScalar(.01); mesh.userData.id = n.id;
+        const spr = new THREE.Sprite(new THREE.SpriteMaterial({ transparent: true, depthTest: false })); spr.scale.set(3.4, 1.7, 1); spr.renderOrder = 10;
+        const bar = new THREE.Mesh(barGeo, new THREE.MeshStandardMaterial({ color: barBase.clone(), roughness: .5 }));
+        bar.position.set(X((n.lo + n.hi) / 2), floorY, 0); bar.scale.x = .01;
+        v = { mesh, spr, bar, pulse: 1, state: 'base', t: new THREE.Vector3(), bt: new THREE.Vector3(), bw: 1 };
+        scene.add(mesh, spr, bar); vis.set(n.id, v);
+      }
+      v.n = n; v.t.set(tx, ty, tz); v.spr.material.map = (labelTex(n, v), v.tex); v.spr.material.needsUpdate = true;
+      v.bt.set(X((n.lo + n.hi) / 2), floorY, (i - (N - 1) / 2) * .55); v.bw = Math.max(.12, (n.hi - n.lo) / (hi - lo) * 20);
+      if (n.l) edges.push([n.id, n.l.id]); if (n.r) edges.push([n.id, n.r.id]);
+    });
+    axis.position.set(0, floorY - .35, 0);
+    if (!userZoom) tgtDist = Math.max(15, N * 1.35 + treeH * 2.2);
+    if (qState){
+      const a = X(qState.a), b = X(qState.b), w = Math.max(.1, b - a);
+      slab.visible = true; slab.position.set((a + b) / 2, floorY + (-floorY) / 2 - 0.3, 0); slab.scale.set(w, -floorY + 1, N * .55 + 2);
+      slab.position.y = (floorY + 1) / 2 - .3 - 0.0; slab.scale.y = -floorY + 2.6; slab.position.y = (floorY - 0.4 + 2.2) / 2;
+    } else slab.visible = false;
+  }
+
+  /* ---------- orbit camera ---------- */
+  let theta = .6, phi = 1.25, dist = 22, userZoom = false, drag = null, moved = 0;
+  const look = new THREE.Vector3(0, -2.5, 0);
+  canvas.addEventListener('pointerdown', e => { drag = { x: e.clientX, y: e.clientY }; moved = 0; canvas.setPointerCapture(e.pointerId); });
+  canvas.addEventListener('pointermove', e => { if (!drag) return;
+    const dx = e.clientX - drag.x, dy = e.clientY - drag.y; moved += Math.abs(dx) + Math.abs(dy); drag.x = e.clientX; drag.y = e.clientY;
+    theta -= dx * .006; phi = Math.min(2.8, Math.max(.2, phi - dy * .006)); });
+  canvas.addEventListener('pointerup', e => { drag = null; if (moved < 5) pick(e); });
+  canvas.addEventListener('wheel', e => { e.preventDefault(); userZoom = true; tgtDist = Math.min(90, Math.max(6, tgtDist * (1 + Math.sign(e.deltaY) * .1))); }, { passive: false });
+
+  const ray = new THREE.Raycaster(), mp = new THREE.Vector2();
+  function pick(e){
+    const r = canvas.getBoundingClientRect();
+    mp.set((e.clientX - r.left) / r.width * 2 - 1, -(e.clientY - r.top) / r.height * 2 + 1);
+    ray.setFromCamera(mp, camera);
+    const hit = ray.intersectObjects([...vis.values()].map(v => v.mesh))[0];
+    if (!hit) return;
+    const v = vis.get(hit.object.userData.id), n = v.n;
+    root = rem(root, n.id, n); clearQuery(); sync();
+    say(`Removed <b>[${fmt(n.lo)}, ${fmt(n.hi)}]</b>. The tree rebalanced itself.`);
+  }
+
+  /* ---------- query ---------- */
+  function clearQuery(){ timers.forEach(clearTimeout); timers = []; qState = null; vis.forEach(v => v.state = 'base'); }
+  function runQuery(a, b){
+    clearQuery();
+    if (!root){ say('Nothing to search yet. Insert an interval first.'); return; }
+    if (a > b) [a, b] = [b, a];
+    const order = [], hits = new Set();
+    (function go(n){ if (!n) return; order.push(n); if (ov(n, a, b)) hits.add(n.id);
+      if (n.l && n.l.max >= a) go(n.l); if (n.lo <= b) go(n.r); })(root);
+    qState = { a, b }; sync();
+    const label = a === b ? `point <b>${fmt(a)}</b>` : `range <b>[${fmt(a)}, ${fmt(b)}]</b>`;
+    vis.forEach(v => v.state = 'dim');
+    const seen = new Set();
+    order.forEach((n, i) => timers.push(setTimeout(() => {
+      const v = vis.get(n.id); seen.add(n.id); v.pulse = 1.2;
+      v.state = hits.has(n.id) ? 'hit' : 'visit';
+      say(`Searching ${label}: visiting <b>[${fmt(n.lo)}, ${fmt(n.hi)}]</b> (${hits.has(n.id) ? 'overlaps' : 'no overlap'}).`);
+    }, i * 600)));
+    timers.push(setTimeout(() => {
+      const tot = count(root);
+      say(`Found <b>${hits.size}</b> overlap${hits.size === 1 ? '' : 's'} for ${label}. Visited ${order.length} of ${tot} nodes; the other <b>${tot - order.length}</b> were skipped using max.`);
+    }, order.length * 600));
+  }
+
+  /* ---------- loop ---------- */
+  const tmp = new THREE.Color();
+  function frame(){
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    if (canvas.width !== Math.floor(w * renderer.getPixelRatio())){ renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); }
+    if ($('spin').checked && !drag) theta += .0035;
+    dist += (tgtDist - dist) * .08;
+    camera.position.set(look.x + dist * Math.sin(phi) * Math.sin(theta), look.y + dist * Math.cos(phi), look.z + dist * Math.sin(phi) * Math.cos(theta));
+    camera.lookAt(look);
+    vis.forEach(v => {
+      v.mesh.position.lerp(v.t, .1); v.pulse *= .94;
+      const s = 1 + v.pulse * .45; v.mesh.scale.lerp(new THREE.Vector3(s, s, s), .15);
+      v.mesh.material.color.lerp(COL[v.state === 'base' ? 'base' : v.state], .12);
+      v.mesh.material.emissive.copy(v.mesh.material.color).multiplyScalar(v.state === 'hit' ? .45 : v.state === 'visit' ? .25 : 0);
+      v.spr.position.copy(v.mesh.position).y += 1.25;
+      v.bar.position.lerp(v.bt, .1); v.bar.scale.x += (v.bw - v.bar.scale.x) * .1;
+      v.bar.material.color.lerp(v.state === 'hit' ? barHit : barBase, .15);
+    });
+    const p = lineGeo.attributes.position.array; let k = 0;
+    edges.slice(0, 400).forEach(([a, b]) => { const A = vis.get(a), B = vis.get(b); if (!A || !B) return;
+      p[k++] = A.mesh.position.x; p[k++] = A.mesh.position.y; p[k++] = A.mesh.position.z;
+      p[k++] = B.mesh.position.x; p[k++] = B.mesh.position.y; p[k++] = B.mesh.position.z; });
+    lineGeo.setDrawRange(0, k / 3); lineGeo.attributes.position.needsUpdate = true;
+    renderer.render(scene, camera); requestAnimationFrame(frame);
+  }
+
+  /* ---------- UI ---------- */
+  const say = html => $('status').innerHTML = html;
+  function add(lo, hi){
+    if (lo > hi) [lo, hi] = [hi, lo];
+    root = ins(root, { id: nextId++, lo, hi, l: null, r: null, h: 1, max: hi });
+    clearQuery(); sync(); say(`Inserted <b>[${fmt(lo)}, ${fmt(hi)}]</b>. Tree height is ${H(root)}.`);
+  }
+  $('addForm').addEventListener('submit', e => { e.preventDefault(); add(+$('lo').value, +$('hi').value); });
+  $('qForm').addEventListener('submit', e => { e.preventDefault(); runQuery(+$('qlo').value, +$('qhi').value); });
+  $('rand').addEventListener('click', () => { const lo = Math.floor(Math.random() * 40), len = 1 + Math.floor(Math.random() * 14); add(lo, lo + len); });
+  $('clear').addEventListener('click', () => { root = null; clearQuery(); sync(); say('Tree cleared.'); });
+
+  [[15,20],[10,30],[17,19],[5,20],[12,15],[30,40],[25,28]].forEach(([a, b]) => root = ins(root, { id: nextId++, lo: a, hi: b, l: null, r: null, h: 1, max: b }));
+  sync(); vis.forEach(v => v.pulse = .6); frame();
+})();
+</script>
+</body>
+</html>
